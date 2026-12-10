@@ -1,0 +1,553 @@
+name: Build VideoGrab APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create project files
+        run: |
+          mkdir -p VideoGrab
+          cd VideoGrab
+          mkdir -p app
+          cat > app/build.gradle.kts <<'VG_EOF_0'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.videograb"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.videograb"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+
+              buildTypes {
+                  release {
+                      isMinifyEnabled = false
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+
+          dependencies {
+              implementation("androidx.core:core-ktx:1.13.1")
+              implementation("androidx.appcompat:appcompat:1.7.0")
+          }
+          VG_EOF_0
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'VG_EOF_1'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+
+              <application
+                  android:allowBackup="true"
+                  android:icon="@mipmap/ic_launcher"
+                  android:roundIcon="@mipmap/ic_launcher"
+                  android:label="@string/app_name"
+                  android:supportsRtl="true"
+                  android:usesCleartextTraffic="true"
+                  android:theme="@style/Theme.VideoGrab">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:launchMode="singleTask">
+
+                      <!-- فتح التطبيق من الأيقونة -->
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+
+                      <!-- لما أي تطبيق يفتح رابط فيديو (http/https + video) -->
+                      <intent-filter>
+                          <action android:name="android.intent.action.VIEW" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <category android:name="android.intent.category.BROWSABLE" />
+                          <data android:scheme="http" />
+                          <data android:scheme="https" />
+                          <data android:mimeType="video/*" />
+                      </intent-filter>
+
+                      <!-- روابط بتنتهي بصيغة فيديو من غير نوع محدد -->
+                      <intent-filter>
+                          <action android:name="android.intent.action.VIEW" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <category android:name="android.intent.category.BROWSABLE" />
+                          <data android:scheme="http" />
+                          <data android:scheme="https" />
+                          <data android:host="*" />
+                          <data android:pathPattern=".*\\.mp4" />
+                          <data android:pathPattern=".*\\.mkv" />
+                          <data android:pathPattern=".*\\.webm" />
+                          <data android:pathPattern=".*\\.mov" />
+                      </intent-filter>
+
+                      <!-- زرار "مشاركة" من أي تطبيق -->
+                      <intent-filter>
+                          <action android:name="android.intent.action.SEND" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <data android:mimeType="text/plain" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          VG_EOF_1
+          mkdir -p app/src/main/java/com/videograb
+          cat > app/src/main/java/com/videograb/MainActivity.kt <<'VG_EOF_2'
+          package com.videograb
+
+          import android.app.DownloadManager
+          import android.content.BroadcastReceiver
+          import android.content.ClipboardManager
+          import android.content.ComponentName
+          import android.content.Context
+          import android.content.Intent
+          import android.content.IntentFilter
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Bundle
+          import android.os.Environment
+          import android.widget.Button
+          import android.widget.EditText
+          import android.widget.TextView
+          import android.widget.Toast
+          import androidx.appcompat.app.AppCompatActivity
+          import androidx.core.content.ContextCompat
+
+          class MainActivity : AppCompatActivity() {
+
+              private lateinit var urlInput: EditText
+              private lateinit var statusText: TextView
+
+              // الهيدرز اللي بعض البلايرات بتبعتها مع الرابط (Referer, Cookie, User-Agent...)
+              private var headers: List<Pair<String, String>> = emptyList()
+              private var suggestedTitle: String? = null
+              private var lastDownloadId = -1L
+
+              private val doneReceiver = object : BroadcastReceiver() {
+                  override fun onReceive(context: Context, intent: Intent) {
+                      val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
+                      if (id != lastDownloadId) return
+                      val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                      dm.query(DownloadManager.Query().setFilterById(id)).use { c ->
+                          if (c.moveToFirst()) {
+                              val status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+                              statusText.text = if (status == DownloadManager.STATUS_SUCCESSFUL) {
+                                  getString(R.string.status_done)
+                              } else {
+                                  getString(R.string.status_failed)
+                              }
+                          }
+                      }
+                  }
+              }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContentView(R.layout.activity_main)
+
+                  urlInput = findViewById(R.id.urlInput)
+                  statusText = findViewById(R.id.statusText)
+
+                  findViewById<Button>(R.id.btnDownload).setOnClickListener { startDownload() }
+                  findViewById<Button>(R.id.btnPlay).setOnClickListener { playInOtherPlayer() }
+                  findViewById<Button>(R.id.btnPaste).setOnClickListener { pasteFromClipboard() }
+                  findViewById<Button>(R.id.btnFolder).setOnClickListener {
+                      startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))
+                  }
+
+                  ContextCompat.registerReceiver(
+                      this,
+                      doneReceiver,
+                      IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE),
+                      ContextCompat.RECEIVER_EXPORTED
+                  )
+
+                  handleIntent(intent)
+              }
+
+              override fun onNewIntent(intent: Intent) {
+                  super.onNewIntent(intent)
+                  setIntent(intent)
+                  handleIntent(intent)
+              }
+
+              override fun onDestroy() {
+                  super.onDestroy()
+                  unregisterReceiver(doneReceiver)
+              }
+
+              private fun handleIntent(i: Intent?) {
+                  i ?: return
+                  val url: String? = when (i.action) {
+                      Intent.ACTION_VIEW -> i.dataString
+                      Intent.ACTION_SEND -> i.getStringExtra(Intent.EXTRA_TEXT)
+                          ?.let { URL_REGEX.find(it)?.value }
+                      else -> null
+                  }
+                  if (url != null) {
+                      headers = parseHeaders(i.getStringArrayExtra("headers"))
+                      suggestedTitle = i.getStringExtra("title")
+                      urlInput.setText(url)
+                      statusText.text = getString(R.string.status_link_received)
+                  }
+              }
+
+              private fun parseHeaders(arr: Array<String>?): List<Pair<String, String>> {
+                  if (arr == null) return emptyList()
+                  return arr.toList().chunked(2).filter { it.size == 2 }.map { it[0] to it[1] }
+              }
+
+              private fun pasteFromClipboard() {
+                  val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                  val text = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+                  val found = URL_REGEX.find(text)?.value
+                  if (found != null) {
+                      urlInput.setText(found)
+                      headers = emptyList()
+                      suggestedTitle = null
+                  } else {
+                      toast(R.string.toast_no_link)
+                  }
+              }
+
+              private fun startDownload() {
+                  val url = urlInput.text.toString().trim()
+                  if (!url.startsWith("http://") && !url.startsWith("https://")) {
+                      toast(R.string.toast_bad_link)
+                      return
+                  }
+                  if (url.contains(".m3u8", ignoreCase = true) || url.contains(".mpd", ignoreCase = true)) {
+                      statusText.text = getString(R.string.status_stream_unsupported)
+                      return
+                  }
+
+                  val fileName = buildFileName(url)
+                  try {
+                      val request = DownloadManager.Request(Uri.parse(url))
+                          .setTitle(fileName)
+                          .setNotificationVisibility(
+                              DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
+                          )
+                          .setAllowedOverMetered(true)
+                          .setAllowedOverRoaming(true)
+                          .setDestinationInExternalPublicDir(
+                              Environment.DIRECTORY_MOVIES,
+                              "VideoGrab/$fileName"
+                          )
+                      headers.forEach { (k, v) -> request.addRequestHeader(k, v) }
+
+                      val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                      lastDownloadId = dm.enqueue(request)
+                      statusText.text = getString(R.string.status_downloading, fileName)
+                  } catch (e: Exception) {
+                      statusText.text = getString(R.string.status_error, e.message ?: "")
+                  }
+              }
+
+              private fun playInOtherPlayer() {
+                  val url = urlInput.text.toString().trim()
+                  if (!url.startsWith("http://") && !url.startsWith("https://")) {
+                      toast(R.string.toast_bad_link)
+                      return
+                  }
+                  val view = Intent(Intent.ACTION_VIEW).apply {
+                      setDataAndType(Uri.parse(url), "video/*")
+                      if (headers.isNotEmpty()) {
+                          putExtra("headers", headers.flatMap { listOf(it.first, it.second) }.toTypedArray())
+                      }
+                  }
+                  val chooser = Intent.createChooser(view, getString(R.string.play_with)).apply {
+                      // نستبعد تطبيقنا من القائمة عشان ميفتحش نفسه تاني
+                      putExtra(
+                          Intent.EXTRA_EXCLUDE_COMPONENTS,
+                          arrayOf(ComponentName(this@MainActivity, MainActivity::class.java))
+                      )
+                  }
+                  startActivity(chooser)
+              }
+
+              private fun buildFileName(url: String): String {
+                  val fromTitle = suggestedTitle?.takeIf { it.isNotBlank() }
+                  val fromUrl = Uri.parse(url).lastPathSegment?.takeIf { it.isNotBlank() }
+                  var name = (fromTitle ?: fromUrl ?: "video_${System.currentTimeMillis()}")
+                      .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                      .take(100)
+                  if (!VIDEO_EXT.any { name.endsWith(it, ignoreCase = true) }) {
+                      name += ".mp4"
+                  }
+                  return name
+              }
+
+              private fun toast(resId: Int) = Toast.makeText(this, resId, Toast.LENGTH_SHORT).show()
+
+              companion object {
+                  private val URL_REGEX = Regex("https?://\\S+")
+                  private val VIDEO_EXT = listOf(".mp4", ".mkv", ".webm", ".mov", ".avi", ".3gp")
+              }
+          }
+          VG_EOF_2
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/ic_download.xml <<'VG_EOF_3'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <path
+                  android:fillColor="#FFFFFFFF"
+                  android:pathData="M49,34h10v20h9L54,70L40,54h9z" />
+              <path
+                  android:fillColor="#FFFFFFFF"
+                  android:pathData="M38,74h32v5h-32z" />
+          </vector>
+          VG_EOF_3
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/ic_download_small.xml <<'VG_EOF_4'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#FFFFFFFF"
+                  android:pathData="M19,9h-4V3H9v6H5l7,7 7,-7zM5,18v2h14v-2H5z" />
+          </vector>
+          VG_EOF_4
+          mkdir -p app/src/main/res/layout
+          cat > app/src/main/res/layout/activity_main.xml <<'VG_EOF_5'
+          <?xml version="1.0" encoding="utf-8"?>
+          <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:fillViewport="true"
+              android:background="@color/bg">
+
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:orientation="vertical"
+                  android:padding="20dp">
+
+                  <ImageView
+                      android:layout_width="72dp"
+                      android:layout_height="72dp"
+                      android:layout_gravity="center_horizontal"
+                      android:layout_marginTop="24dp"
+                      android:contentDescription="@null"
+                      android:src="@drawable/ic_download" />
+
+                  <TextView
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="12dp"
+                      android:gravity="center"
+                      android:text="@string/app_name"
+                      android:textColor="@color/text"
+                      android:textSize="24sp"
+                      android:textStyle="bold" />
+
+                  <TextView
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="4dp"
+                      android:gravity="center"
+                      android:text="@string/subtitle"
+                      android:textColor="@color/muted"
+                      android:textSize="14sp" />
+
+                  <EditText
+                      android:id="@+id/urlInput"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="28dp"
+                      android:hint="@string/hint_url"
+                      android:inputType="textUri|textMultiLine"
+                      android:maxLines="4"
+                      android:textColor="@color/text"
+                      android:textColorHint="@color/muted"
+                      android:textSize="14sp" />
+
+                  <Button
+                      android:id="@+id/btnDownload"
+                      android:layout_width="match_parent"
+                      android:layout_height="60dp"
+                      android:layout_marginTop="16dp"
+                      android:backgroundTint="@color/accent"
+                      android:drawableStart="@drawable/ic_download_small"
+                      android:drawablePadding="8dp"
+                      android:text="@string/btn_download"
+                      android:textColor="@android:color/white"
+                      android:textSize="18sp" />
+
+                  <Button
+                      android:id="@+id/btnPlay"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="10dp"
+                      android:text="@string/btn_play" />
+
+                  <Button
+                      android:id="@+id/btnPaste"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:text="@string/btn_paste" />
+
+                  <Button
+                      android:id="@+id/btnFolder"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:text="@string/btn_folder" />
+
+                  <TextView
+                      android:id="@+id/statusText"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="16dp"
+                      android:gravity="center"
+                      android:text="@string/status_idle"
+                      android:textColor="@color/muted"
+                      android:textSize="14sp" />
+              </LinearLayout>
+          </ScrollView>
+          VG_EOF_5
+          mkdir -p app/src/main/res/mipmap-anydpi-v26
+          cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'VG_EOF_6'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/ic_bg" />
+              <foreground android:drawable="@drawable/ic_download" />
+          </adaptive-icon>
+          VG_EOF_6
+          mkdir -p app/src/main/res/values
+          cat > app/src/main/res/values/colors.xml <<'VG_EOF_7'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="bg">#FF111418</color>
+              <color name="text">#FFF2F4F7</color>
+              <color name="muted">#FF9AA3AF</color>
+              <color name="accent">#FF2E7D5B</color>
+              <color name="ic_bg">#FF2E7D5B</color>
+          </resources>
+          VG_EOF_7
+          mkdir -p app/src/main/res/values
+          cat > app/src/main/res/values/strings.xml <<'VG_EOF_8'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">VideoGrab</string>
+              <string name="subtitle">حمّل أي فيديو بيتفتح في البلاير بتاعك</string>
+              <string name="hint_url">رابط الفيديو</string>
+              <string name="btn_download">تحميل الفيديو</string>
+              <string name="btn_play">تشغيل في بلاير تاني</string>
+              <string name="btn_paste">لصق رابط من الحافظة</string>
+              <string name="btn_folder">فتح التحميلات</string>
+              <string name="play_with">شغّل بـ</string>
+              <string name="toast_bad_link">الرابط لازم يبدأ بـ http أو https</string>
+              <string name="toast_no_link">مفيش رابط في الحافظة</string>
+              <string name="status_idle">افتح رابط فيديو من أي بلاير واختار VideoGrab</string>
+              <string name="status_link_received">وصل الرابط، دوس تحميل</string>
+              <string name="status_downloading">بيحمّل: %1$s\nالتقدم في شريط الإشعارات</string>
+              <string name="status_done">التحميل خلص. الفيديو في Movies/VideoGrab</string>
+              <string name="status_failed">التحميل فشل، جرّب تاني أو الرابط منتهي</string>
+              <string name="status_error">حصلت مشكلة: %1$s</string>
+              <string name="status_stream_unsupported">الرابط ده بث متقسّم (m3u8/mpd) ومينفعش يتحمّل بالطريقة دي</string>
+          </resources>
+          VG_EOF_8
+          mkdir -p app/src/main/res/values
+          cat > app/src/main/res/values/themes.xml <<'VG_EOF_9'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="Theme.VideoGrab" parent="Theme.AppCompat.NoActionBar">
+                  <item name="android:windowBackground">@color/bg</item>
+                  <item name="android:statusBarColor">@color/bg</item>
+                  <item name="android:navigationBarColor">@color/bg</item>
+              </style>
+          </resources>
+          VG_EOF_9
+          cat > build.gradle.kts <<'VG_EOF_10'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          VG_EOF_10
+          cat > gradle.properties <<'VG_EOF_11'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          kotlin.code.style=official
+          VG_EOF_11
+          mkdir -p gradle/wrapper
+          cat > gradle/wrapper/gradle-wrapper.properties <<'VG_EOF_12'
+          distributionBase=GRADLE_USER_HOME
+          distributionPath=wrapper/dists
+          distributionUrl=https\://services.gradle.org/distributions/gradle-8.7-bin.zip
+          zipStoreBase=GRADLE_USER_HOME
+          zipStorePath=wrapper/dists
+          VG_EOF_12
+          cat > settings.gradle.kts <<'VG_EOF_13'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "VideoGrab"
+          include(":app")
+          VG_EOF_13
+          cd ..
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Accept SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      - name: Build APK
+        working-directory: VideoGrab
+        run: gradle assembleDebug --no-daemon
+
+      - name: Publish APK as a release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp VideoGrab/app/build/outputs/apk/debug/app-debug.apk VideoGrab.apk
+          gh release create "v${{ github.run_number }}" VideoGrab.apk --repo "${{ github.repository }}" --title "VideoGrab ${{ github.run_number }}" --notes "APK جاهز للتحميل"
