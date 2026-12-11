@@ -16,11 +16,14 @@ jobs:
           mkdir -p VideoGrab
           cd VideoGrab
           mkdir -p app
+
           cat > app/build.gradle.kts <<'VG_EOF_0'
           plugins {
               id("com.android.application")
               id("org.jetbrains.kotlin.android")
           }
+
+          val runCode = (System.getenv("RUN_NUMBER")?.toIntOrNull() ?: 1)
 
           android {
               namespace = "com.videograb"
@@ -30,13 +33,29 @@ jobs:
                   applicationId = "com.videograb"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 1
-                  versionName = "1.0"
+                  versionCode = runCode
+                  versionName = "1.$runCode"
+              }
+
+              signingConfigs {
+                  create("release") {
+                      val ksPath = System.getenv("KEYSTORE_PATH")
+                      if (!ksPath.isNullOrBlank()) {
+                          storeFile = file(ksPath)
+                          storePassword = System.getenv("KEYSTORE_PASSWORD")
+                          keyAlias = System.getenv("KEY_ALIAS")
+                          keyPassword = System.getenv("KEY_PASSWORD")
+                      }
+                  }
               }
 
               buildTypes {
                   release {
                       isMinifyEnabled = false
+                      val relConfig = signingConfigs.findByName("release")
+                      if (relConfig?.storeFile != null) {
+                          signingConfig = relConfig
+                      }
                   }
               }
 
@@ -54,6 +73,7 @@ jobs:
               implementation("androidx.appcompat:appcompat:1.7.0")
           }
           VG_EOF_0
+
           mkdir -p app/src/main
           cat > app/src/main/AndroidManifest.xml <<'VG_EOF_1'
           <?xml version="1.0" encoding="utf-8"?>
@@ -61,7 +81,6 @@ jobs:
 
               <uses-permission android:name="android.permission.INTERNET" />
 
-              <!-- عشان شاشة اختيار البلايرات تشوف التطبيقات المثبتة -->
               <queries>
                   <intent>
                       <action android:name="android.intent.action.MAIN" />
@@ -83,13 +102,11 @@ jobs:
                       android:exported="true"
                       android:launchMode="singleTask">
 
-                      <!-- فتح التطبيق من الأيقونة -->
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
                       </intent-filter>
 
-                      <!-- لما أي تطبيق يفتح رابط فيديو (http/https + video) -->
                       <intent-filter>
                           <action android:name="android.intent.action.VIEW" />
                           <category android:name="android.intent.category.DEFAULT" />
@@ -99,7 +116,6 @@ jobs:
                           <data android:mimeType="video/*" />
                       </intent-filter>
 
-                      <!-- روابط بتنتهي بصيغة فيديو من غير نوع محدد -->
                       <intent-filter>
                           <action android:name="android.intent.action.VIEW" />
                           <category android:name="android.intent.category.DEFAULT" />
@@ -113,7 +129,6 @@ jobs:
                           <data android:pathPattern=".*\\.mov" />
                       </intent-filter>
 
-                      <!-- زرار "مشاركة" من أي تطبيق -->
                       <intent-filter>
                           <action android:name="android.intent.action.SEND" />
                           <category android:name="android.intent.category.DEFAULT" />
@@ -125,7 +140,6 @@ jobs:
                       android:name=".AppPickerActivity"
                       android:exported="false" />
 
-                  <!-- الخدمة اللي بتراقب البلاير وتطلّع البوب اب -->
                   <service
                       android:name=".VideoWatchService"
                       android:exported="true"
@@ -141,6 +155,7 @@ jobs:
               </application>
           </manifest>
           VG_EOF_1
+
           mkdir -p app/src/main/java/com/videograb
           cat > app/src/main/java/com/videograb/AppPickerActivity.kt <<'VG_EOF_2'
           package com.videograb
@@ -153,7 +168,6 @@ jobs:
           import android.widget.TextView
           import androidx.appcompat.app.AppCompatActivity
 
-          /** شاشة بتختار منها البلايرات اللي البوب اب يظهر فوقها */
           class AppPickerActivity : AppCompatActivity() {
 
               override fun onCreate(savedInstanceState: Bundle?) {
@@ -204,7 +218,7 @@ jobs:
               }
           }
           VG_EOF_2
-          mkdir -p app/src/main/java/com/videograb
+
           cat > app/src/main/java/com/videograb/Downloader.kt <<'VG_EOF_3'
           package com.videograb
 
@@ -213,7 +227,6 @@ jobs:
           import android.net.Uri
           import android.os.Environment
 
-          /** منطق التحميل المشترك بين الشاشة الرئيسية والبوب اب */
           object Downloader {
               private val VIDEO_EXT = listOf(".mp4", ".mkv", ".webm", ".mov", ".avi", ".3gp")
 
@@ -232,7 +245,6 @@ jobs:
                   return name
               }
 
-              /** بيرجّع (رقم التحميل، اسم الملف). بيرمي Exception لو فشل البدء */
               fun enqueue(
                   ctx: Context,
                   url: String,
@@ -253,7 +265,7 @@ jobs:
               }
           }
           VG_EOF_3
-          mkdir -p app/src/main/java/com/videograb
+
           cat > app/src/main/java/com/videograb/MainActivity.kt <<'VG_EOF_4'
           package com.videograb
 
@@ -280,7 +292,6 @@ jobs:
               private lateinit var statusText: TextView
               private lateinit var serviceStatus: TextView
 
-              // الهيدرز اللي بعض البلايرات بتبعتها مع الرابط (Referer, Cookie, User-Agent...)
               private var headers: List<Pair<String, String>> = emptyList()
               private var suggestedTitle: String? = null
               private var lastDownloadId = -1L
@@ -353,7 +364,6 @@ jobs:
 
               override fun onWindowFocusChanged(hasFocus: Boolean) {
                   super.onWindowFocusChanged(hasFocus)
-                  // قراءة الحافظة مبتشتغلش غير والتطبيق واخد الفوكس
                   if (hasFocus && pendingPaste) {
                       pendingPaste = false
                       pasteFromClipboard()
@@ -451,7 +461,6 @@ jobs:
                       }
                   }
                   val chooser = Intent.createChooser(view, getString(R.string.play_with)).apply {
-                      // نستبعد تطبيقنا من القائمة عشان ميفتحش نفسه تاني
                       putExtra(
                           Intent.EXTRA_EXCLUDE_COMPONENTS,
                           arrayOf(ComponentName(this@MainActivity, MainActivity::class.java))
@@ -468,13 +477,12 @@ jobs:
               }
           }
           VG_EOF_4
-          mkdir -p app/src/main/java/com/videograb
+
           cat > app/src/main/java/com/videograb/Prefs.kt <<'VG_EOF_5'
           package com.videograb
 
           import android.content.Context
 
-          /** بيحفظ أسماء التطبيقات (البلايرات) اللي عايز البوب اب يظهر فوقها */
           object Prefs {
               private const val FILE = "videograb"
               private const val KEY_APPS = "player_apps"
@@ -491,7 +499,7 @@ jobs:
               }
           }
           VG_EOF_5
-          mkdir -p app/src/main/java/com/videograb
+
           cat > app/src/main/java/com/videograb/VideoWatchService.kt <<'VG_EOF_6'
           package com.videograb
 
@@ -512,10 +520,6 @@ jobs:
           import android.widget.TextView
           import android.widget.Toast
 
-          /**
-           * بيراقب أي تطبيق انت مختاره (البلاير). أول ما يتفتح بيطلّع بوب اب صغير فيه زرار تحميل.
-           * الرابط بيتدوّر عليه في: نص الشاشة بتاعة البلاير، وبعدين آخر رابط اتداس عليه في تطبيق تاني.
-           */
           class VideoWatchService : AccessibilityService() {
 
               private val handler = Handler(Looper.getMainLooper())
@@ -556,7 +560,6 @@ jobs:
                   }
               }
 
-              /** لو دوست على رابط في أي تطبيق (شات مثلًا) بنفتكره لدقايق */
               private fun rememberUrl(e: AccessibilityEvent) {
                   val text = buildString {
                       e.text?.forEach { append(it).append(' ') }
@@ -697,6 +700,7 @@ jobs:
               }
           }
           VG_EOF_6
+
           mkdir -p app/src/main/res/drawable
           cat > app/src/main/res/drawable/ic_download.xml <<'VG_EOF_7'
           <?xml version="1.0" encoding="utf-8"?>
@@ -713,7 +717,7 @@ jobs:
                   android:pathData="M38,74h32v5h-32z" />
           </vector>
           VG_EOF_7
-          mkdir -p app/src/main/res/drawable
+
           cat > app/src/main/res/drawable/ic_download_small.xml <<'VG_EOF_8'
           <?xml version="1.0" encoding="utf-8"?>
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
@@ -726,6 +730,7 @@ jobs:
                   android:pathData="M19,9h-4V3H9v6H5l7,7 7,-7zM5,18v2h14v-2H5z" />
           </vector>
           VG_EOF_8
+
           mkdir -p app/src/main/res/layout
           cat > app/src/main/res/layout/activity_main.xml <<'VG_EOF_9'
           <?xml version="1.0" encoding="utf-8"?>
@@ -769,7 +774,6 @@ jobs:
                       android:textColor="@color/muted"
                       android:textSize="14sp" />
 
-                  <!-- إعداد البوب اب العائم -->
                   <TextView
                       android:layout_width="match_parent"
                       android:layout_height="wrap_content"
@@ -806,7 +810,6 @@ jobs:
                       android:layout_height="wrap_content"
                       android:text="@string/btn_apps" />
 
-                  <!-- تحميل يدوي -->
                   <EditText
                       android:id="@+id/urlInput"
                       android:layout_width="match_parent"
@@ -862,6 +865,7 @@ jobs:
               </LinearLayout>
           </ScrollView>
           VG_EOF_9
+
           mkdir -p app/src/main/res/mipmap-anydpi-v26
           cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'VG_EOF_10'
           <?xml version="1.0" encoding="utf-8"?>
@@ -870,6 +874,7 @@ jobs:
               <foreground android:drawable="@drawable/ic_download" />
           </adaptive-icon>
           VG_EOF_10
+
           mkdir -p app/src/main/res/values
           cat > app/src/main/res/values/colors.xml <<'VG_EOF_11'
           <?xml version="1.0" encoding="utf-8"?>
@@ -881,7 +886,7 @@ jobs:
               <color name="ic_bg">#FF2E7D5B</color>
           </resources>
           VG_EOF_11
-          mkdir -p app/src/main/res/values
+
           cat > app/src/main/res/values/strings.xml <<'VG_EOF_12'
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
@@ -917,7 +922,7 @@ jobs:
               <string name="service_description">بيظهر زرار تحميل فوق البلاير اللي انت مختاره، ومبيقراش غير الروابط الظاهرة على الشاشة.</string>
           </resources>
           VG_EOF_12
-          mkdir -p app/src/main/res/values
+
           cat > app/src/main/res/values/themes.xml <<'VG_EOF_13'
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
@@ -928,6 +933,7 @@ jobs:
               </style>
           </resources>
           VG_EOF_13
+
           mkdir -p app/src/main/res/xml
           cat > app/src/main/res/xml/accessibility_service_config.xml <<'VG_EOF_14'
           <?xml version="1.0" encoding="utf-8"?>
@@ -939,18 +945,21 @@ jobs:
               android:notificationTimeout="200"
               android:description="@string/service_description" />
           VG_EOF_14
+
           cat > build.gradle.kts <<'VG_EOF_15'
           plugins {
               id("com.android.application") version "8.5.2" apply false
               id("org.jetbrains.kotlin.android") version "1.9.24" apply false
           }
           VG_EOF_15
+
           cat > gradle.properties <<'VG_EOF_16'
           org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
           android.useAndroidX=true
           android.nonTransitiveRClass=true
           kotlin.code.style=official
           VG_EOF_16
+
           mkdir -p gradle/wrapper
           cat > gradle/wrapper/gradle-wrapper.properties <<'VG_EOF_17'
           distributionBase=GRADLE_USER_HOME
@@ -959,6 +968,7 @@ jobs:
           zipStoreBase=GRADLE_USER_HOME
           zipStorePath=wrapper/dists
           VG_EOF_17
+
           cat > settings.gradle.kts <<'VG_EOF_18'
           pluginManagement {
               repositories {
@@ -977,7 +987,6 @@ jobs:
           rootProject.name = "VideoGrab"
           include(":app")
           VG_EOF_18
-          cd ..
 
       - uses: actions/setup-java@v4
         with:
@@ -991,13 +1000,33 @@ jobs:
       - name: Accept SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
 
+      - name: Decode release keystore if configured
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/videograb-release.jks"
+          fi
+
       - name: Build APK
         working-directory: VideoGrab
-        run: gradle assembleDebug --no-daemon
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+          KEYSTORE_PATH: ${{ runner.temp }}/videograb-release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "${{ secrets.KEYSTORE_BASE64 }}" ]; then
+            gradle assembleRelease --no-daemon
+            cp app/build/outputs/apk/release/app-release.apk ../VideoGrab.apk
+          else
+            gradle assembleDebug --no-daemon
+            cp app/build/outputs/apk/debug/app-debug.apk ../VideoGrab.apk
+          fi
 
       - name: Publish APK as a release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          cp VideoGrab/app/build/outputs/apk/debug/app-debug.apk VideoGrab.apk
           gh release create "v${{ github.run_number }}" VideoGrab.apk --repo "${{ github.repository }}" --title "VideoGrab ${{ github.run_number }}" --notes "APK جاهز للتحميل"
