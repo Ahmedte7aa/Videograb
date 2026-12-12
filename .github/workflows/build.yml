@@ -16,14 +16,11 @@ jobs:
           mkdir -p VideoGrab
           cd VideoGrab
           mkdir -p app
-
           cat > app/build.gradle.kts <<'VG_EOF_0'
           plugins {
               id("com.android.application")
               id("org.jetbrains.kotlin.android")
           }
-
-          val runCode = (System.getenv("RUN_NUMBER")?.toIntOrNull() ?: 1)
 
           android {
               namespace = "com.videograb"
@@ -33,29 +30,26 @@ jobs:
                   applicationId = "com.videograb"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = runCode
-                  versionName = "1.$runCode"
+                  versionCode = 1
+                  versionName = "1.0"
               }
 
+              // مفتاح توقيع ثابت: عشان كل تحديث يتثبّت فوق القديم
               signingConfigs {
-                  create("release") {
-                      val ksPath = System.getenv("KEYSTORE_PATH")
-                      if (!ksPath.isNullOrBlank()) {
-                          storeFile = file(ksPath)
-                          storePassword = System.getenv("KEYSTORE_PASSWORD")
-                          keyAlias = System.getenv("KEY_ALIAS")
-                          keyPassword = System.getenv("KEY_PASSWORD")
-                      }
+                  create("fixed") {
+                      storeFile = file("videograb.jks")
+                      storePassword = "videograb123"
+                      keyAlias = "videograb"
+                      keyPassword = "videograb123"
                   }
               }
 
               buildTypes {
+                  getByName("debug") {
+                      signingConfig = signingConfigs.getByName("fixed")
+                  }
                   release {
                       isMinifyEnabled = false
-                      val relConfig = signingConfigs.findByName("release")
-                      if (relConfig?.storeFile != null) {
-                          signingConfig = relConfig
-                      }
                   }
               }
 
@@ -73,7 +67,6 @@ jobs:
               implementation("androidx.appcompat:appcompat:1.7.0")
           }
           VG_EOF_0
-
           mkdir -p app/src/main
           cat > app/src/main/AndroidManifest.xml <<'VG_EOF_1'
           <?xml version="1.0" encoding="utf-8"?>
@@ -81,6 +74,7 @@ jobs:
 
               <uses-permission android:name="android.permission.INTERNET" />
 
+              <!-- عشان شاشة اختيار البلايرات تشوف التطبيقات المثبتة -->
               <queries>
                   <intent>
                       <action android:name="android.intent.action.MAIN" />
@@ -102,11 +96,13 @@ jobs:
                       android:exported="true"
                       android:launchMode="singleTask">
 
+                      <!-- فتح التطبيق من الأيقونة -->
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
                       </intent-filter>
 
+                      <!-- لما أي تطبيق يفتح رابط فيديو (http/https + video) -->
                       <intent-filter>
                           <action android:name="android.intent.action.VIEW" />
                           <category android:name="android.intent.category.DEFAULT" />
@@ -116,6 +112,7 @@ jobs:
                           <data android:mimeType="video/*" />
                       </intent-filter>
 
+                      <!-- روابط بتنتهي بصيغة فيديو من غير نوع محدد -->
                       <intent-filter>
                           <action android:name="android.intent.action.VIEW" />
                           <category android:name="android.intent.category.DEFAULT" />
@@ -129,6 +126,7 @@ jobs:
                           <data android:pathPattern=".*\\.mov" />
                       </intent-filter>
 
+                      <!-- زرار "مشاركة" من أي تطبيق -->
                       <intent-filter>
                           <action android:name="android.intent.action.SEND" />
                           <category android:name="android.intent.category.DEFAULT" />
@@ -140,6 +138,7 @@ jobs:
                       android:name=".AppPickerActivity"
                       android:exported="false" />
 
+                  <!-- الخدمة اللي بتراقب البلاير وتطلّع البوب اب -->
                   <service
                       android:name=".VideoWatchService"
                       android:exported="true"
@@ -155,7 +154,6 @@ jobs:
               </application>
           </manifest>
           VG_EOF_1
-
           mkdir -p app/src/main/java/com/videograb
           cat > app/src/main/java/com/videograb/AppPickerActivity.kt <<'VG_EOF_2'
           package com.videograb
@@ -168,6 +166,7 @@ jobs:
           import android.widget.TextView
           import androidx.appcompat.app.AppCompatActivity
 
+          /** شاشة بتختار منها البلايرات اللي البوب اب يظهر فوقها */
           class AppPickerActivity : AppCompatActivity() {
 
               override fun onCreate(savedInstanceState: Bundle?) {
@@ -218,7 +217,7 @@ jobs:
               }
           }
           VG_EOF_2
-
+          mkdir -p app/src/main/java/com/videograb
           cat > app/src/main/java/com/videograb/Downloader.kt <<'VG_EOF_3'
           package com.videograb
 
@@ -227,6 +226,7 @@ jobs:
           import android.net.Uri
           import android.os.Environment
 
+          /** منطق التحميل المشترك بين الشاشة الرئيسية والبوب اب */
           object Downloader {
               private val VIDEO_EXT = listOf(".mp4", ".mkv", ".webm", ".mov", ".avi", ".3gp")
 
@@ -245,6 +245,7 @@ jobs:
                   return name
               }
 
+              /** بيرجّع (رقم التحميل، اسم الملف). بيرمي Exception لو فشل البدء */
               fun enqueue(
                   ctx: Context,
                   url: String,
@@ -265,7 +266,7 @@ jobs:
               }
           }
           VG_EOF_3
-
+          mkdir -p app/src/main/java/com/videograb
           cat > app/src/main/java/com/videograb/MainActivity.kt <<'VG_EOF_4'
           package com.videograb
 
@@ -292,6 +293,7 @@ jobs:
               private lateinit var statusText: TextView
               private lateinit var serviceStatus: TextView
 
+              // الهيدرز اللي بعض البلايرات بتبعتها مع الرابط (Referer, Cookie, User-Agent...)
               private var headers: List<Pair<String, String>> = emptyList()
               private var suggestedTitle: String? = null
               private var lastDownloadId = -1L
@@ -364,6 +366,7 @@ jobs:
 
               override fun onWindowFocusChanged(hasFocus: Boolean) {
                   super.onWindowFocusChanged(hasFocus)
+                  // قراءة الحافظة مبتشتغلش غير والتطبيق واخد الفوكس
                   if (hasFocus && pendingPaste) {
                       pendingPaste = false
                       pasteFromClipboard()
@@ -461,6 +464,7 @@ jobs:
                       }
                   }
                   val chooser = Intent.createChooser(view, getString(R.string.play_with)).apply {
+                      // نستبعد تطبيقنا من القائمة عشان ميفتحش نفسه تاني
                       putExtra(
                           Intent.EXTRA_EXCLUDE_COMPONENTS,
                           arrayOf(ComponentName(this@MainActivity, MainActivity::class.java))
@@ -477,12 +481,13 @@ jobs:
               }
           }
           VG_EOF_4
-
+          mkdir -p app/src/main/java/com/videograb
           cat > app/src/main/java/com/videograb/Prefs.kt <<'VG_EOF_5'
           package com.videograb
 
           import android.content.Context
 
+          /** بيحفظ أسماء التطبيقات (البلايرات) اللي عايز البوب اب يظهر فوقها */
           object Prefs {
               private const val FILE = "videograb"
               private const val KEY_APPS = "player_apps"
@@ -499,7 +504,7 @@ jobs:
               }
           }
           VG_EOF_5
-
+          mkdir -p app/src/main/java/com/videograb
           cat > app/src/main/java/com/videograb/VideoWatchService.kt <<'VG_EOF_6'
           package com.videograb
 
@@ -520,6 +525,10 @@ jobs:
           import android.widget.TextView
           import android.widget.Toast
 
+          /**
+           * بيراقب أي تطبيق انت مختاره (البلاير). أول ما يتفتح بيطلّع بوب اب صغير فيه زرار تحميل.
+           * الرابط بيتدوّر عليه في: نص الشاشة بتاعة البلاير، وبعدين آخر رابط اتداس عليه في تطبيق تاني.
+           */
           class VideoWatchService : AccessibilityService() {
 
               private val handler = Handler(Looper.getMainLooper())
@@ -560,6 +569,7 @@ jobs:
                   }
               }
 
+              /** لو دوست على رابط في أي تطبيق (شات مثلًا) بنفتكره لدقايق */
               private fun rememberUrl(e: AccessibilityEvent) {
                   val text = buildString {
                       e.text?.forEach { append(it).append(' ') }
@@ -700,7 +710,6 @@ jobs:
               }
           }
           VG_EOF_6
-
           mkdir -p app/src/main/res/drawable
           cat > app/src/main/res/drawable/ic_download.xml <<'VG_EOF_7'
           <?xml version="1.0" encoding="utf-8"?>
@@ -717,7 +726,7 @@ jobs:
                   android:pathData="M38,74h32v5h-32z" />
           </vector>
           VG_EOF_7
-
+          mkdir -p app/src/main/res/drawable
           cat > app/src/main/res/drawable/ic_download_small.xml <<'VG_EOF_8'
           <?xml version="1.0" encoding="utf-8"?>
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
@@ -730,7 +739,6 @@ jobs:
                   android:pathData="M19,9h-4V3H9v6H5l7,7 7,-7zM5,18v2h14v-2H5z" />
           </vector>
           VG_EOF_8
-
           mkdir -p app/src/main/res/layout
           cat > app/src/main/res/layout/activity_main.xml <<'VG_EOF_9'
           <?xml version="1.0" encoding="utf-8"?>
@@ -774,6 +782,7 @@ jobs:
                       android:textColor="@color/muted"
                       android:textSize="14sp" />
 
+                  <!-- إعداد البوب اب العائم -->
                   <TextView
                       android:layout_width="match_parent"
                       android:layout_height="wrap_content"
@@ -810,6 +819,7 @@ jobs:
                       android:layout_height="wrap_content"
                       android:text="@string/btn_apps" />
 
+                  <!-- تحميل يدوي -->
                   <EditText
                       android:id="@+id/urlInput"
                       android:layout_width="match_parent"
@@ -865,7 +875,6 @@ jobs:
               </LinearLayout>
           </ScrollView>
           VG_EOF_9
-
           mkdir -p app/src/main/res/mipmap-anydpi-v26
           cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'VG_EOF_10'
           <?xml version="1.0" encoding="utf-8"?>
@@ -874,7 +883,6 @@ jobs:
               <foreground android:drawable="@drawable/ic_download" />
           </adaptive-icon>
           VG_EOF_10
-
           mkdir -p app/src/main/res/values
           cat > app/src/main/res/values/colors.xml <<'VG_EOF_11'
           <?xml version="1.0" encoding="utf-8"?>
@@ -886,7 +894,7 @@ jobs:
               <color name="ic_bg">#FF2E7D5B</color>
           </resources>
           VG_EOF_11
-
+          mkdir -p app/src/main/res/values
           cat > app/src/main/res/values/strings.xml <<'VG_EOF_12'
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
@@ -922,7 +930,7 @@ jobs:
               <string name="service_description">بيظهر زرار تحميل فوق البلاير اللي انت مختاره، ومبيقراش غير الروابط الظاهرة على الشاشة.</string>
           </resources>
           VG_EOF_12
-
+          mkdir -p app/src/main/res/values
           cat > app/src/main/res/values/themes.xml <<'VG_EOF_13'
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
@@ -933,7 +941,6 @@ jobs:
               </style>
           </resources>
           VG_EOF_13
-
           mkdir -p app/src/main/res/xml
           cat > app/src/main/res/xml/accessibility_service_config.xml <<'VG_EOF_14'
           <?xml version="1.0" encoding="utf-8"?>
@@ -945,31 +952,77 @@ jobs:
               android:notificationTimeout="200"
               android:description="@string/service_description" />
           VG_EOF_14
-
-          cat > build.gradle.kts <<'VG_EOF_15'
+          mkdir -p app
+          cat > app/videograb.keystore.b64 <<'VG_EOF_15'
+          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
+          w4ldrJvG+b8mzQQqAgInEA==
+          VG_EOF_15
+          cat > build.gradle.kts <<'VG_EOF_16'
           plugins {
               id("com.android.application") version "8.5.2" apply false
               id("org.jetbrains.kotlin.android") version "1.9.24" apply false
           }
-          VG_EOF_15
-
-          cat > gradle.properties <<'VG_EOF_16'
+          VG_EOF_16
+          cat > gradle.properties <<'VG_EOF_17'
           org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
           android.useAndroidX=true
           android.nonTransitiveRClass=true
           kotlin.code.style=official
-          VG_EOF_16
-
+          VG_EOF_17
           mkdir -p gradle/wrapper
-          cat > gradle/wrapper/gradle-wrapper.properties <<'VG_EOF_17'
+          cat > gradle/wrapper/gradle-wrapper.properties <<'VG_EOF_18'
           distributionBase=GRADLE_USER_HOME
           distributionPath=wrapper/dists
           distributionUrl=https\://services.gradle.org/distributions/gradle-8.7-bin.zip
           zipStoreBase=GRADLE_USER_HOME
           zipStorePath=wrapper/dists
-          VG_EOF_17
-
-          cat > settings.gradle.kts <<'VG_EOF_18'
+          VG_EOF_18
+          cat > settings.gradle.kts <<'VG_EOF_19'
           pluginManagement {
               repositories {
                   google()
@@ -986,7 +1039,11 @@ jobs:
           }
           rootProject.name = "VideoGrab"
           include(":app")
-          VG_EOF_18
+          VG_EOF_19
+          cd ..
+
+      - name: Decode signing key
+        run: base64 -d VideoGrab/app/videograb.keystore.b64 > VideoGrab/app/videograb.jks
 
       - uses: actions/setup-java@v4
         with:
@@ -1000,33 +1057,13 @@ jobs:
       - name: Accept SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
 
-      - name: Decode release keystore if configured
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-        run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/videograb-release.jks"
-          fi
-
       - name: Build APK
         working-directory: VideoGrab
-        env:
-          RUN_NUMBER: ${{ github.run_number }}
-          KEYSTORE_PATH: ${{ runner.temp }}/videograb-release.jks
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          if [ -n "${{ secrets.KEYSTORE_BASE64 }}" ]; then
-            gradle assembleRelease --no-daemon
-            cp app/build/outputs/apk/release/app-release.apk ../VideoGrab.apk
-          else
-            gradle assembleDebug --no-daemon
-            cp app/build/outputs/apk/debug/app-debug.apk ../VideoGrab.apk
-          fi
+        run: gradle assembleDebug --no-daemon
 
       - name: Publish APK as a release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          cp VideoGrab/app/build/outputs/apk/debug/app-debug.apk VideoGrab.apk
           gh release create "v${{ github.run_number }}" VideoGrab.apk --repo "${{ github.repository }}" --title "VideoGrab ${{ github.run_number }}" --notes "APK جاهز للتحميل"
